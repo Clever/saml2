@@ -19,6 +19,8 @@ XMLNS =
   XENC: 'http://www.w3.org/2001/04/xmlenc#'
   EXC_C14N: 'http://www.w3.org/2001/10/xml-exc-c14n#'
 
+BEARER_CONFIRMATION_METHOD = 'urn:oasis:names:tc:SAML:2.0:cm:bearer'
+
 class SAMLError extends Error
   constructor: (@message, @extra) ->
     super @message
@@ -340,6 +342,23 @@ get_session_info = (dom, index_required=true) ->
 
   info
 
+# Takes in an xml @dom of an object containing a SAML Assertion and returns the SubjectConfirmationData elements of
+# the Assertion's bearer SubjectConfirmations. Only the Assertion's own <Subject> is read, so SubjectConfirmations
+# found anywhere else in the document are ignored. It will throw an error if there is not exactly one Assertion.
+get_bearer_subject_confirmation_data = (dom) ->
+  assertion = dom.getElementsByTagNameNS(XMLNS.SAML, 'Assertion')
+  throw new Error("Expected 1 Assertion; found #{assertion.length}") unless assertion.length is 1
+
+  subject = assertion[0].getElementsByTagNameNS(XMLNS.SAML, 'Subject')
+  throw new Error("Expected 1 Subject; found #{subject.length}") unless subject.length is 1
+
+  confirmation_data = []
+  for confirmation in subject[0].getElementsByTagNameNS(XMLNS.SAML, 'SubjectConfirmation')
+    continue unless get_attribute_value(confirmation, 'Method') is BEARER_CONFIRMATION_METHOD
+    confirmation_data = confirmation_data.concat _.filter confirmation.childNodes, (child) ->
+      child.namespaceURI is XMLNS.SAML and child.localName is 'SubjectConfirmationData'
+  confirmation_data
+
 # Takes in an xml @dom of an object containing a SAML Assertion and returns and object containing the attributes
 # contained within the Assertion. It will throw an error if the Assertion is missing or does not appear to be valid.
 parse_assertion_attributes = (dom) ->
@@ -423,7 +442,7 @@ add_namespaces_to_child_assertions = (xml_string) ->
 # Takes a DOM of a saml_response, private keys with which to attempt decryption and the
 # certificate(s) of the identity provider that issued it and will return a user object containing
 # the attributes or an error if keys are incorrect or the response is invalid.
-parse_authn_response = (saml_response, sp_private_keys, idp_certificates, allow_unencrypted, ignore_signature, require_session_index, ignore_timing, notbefore_skew, sp_audience, cb) ->
+parse_authn_response = (saml_response, sp_private_keys, idp_certificates, allow_unencrypted, ignore_signature, require_session_index, ignore_timing, notbefore_skew, sp_audience, sp_recipient, ignore_recipient, cb) ->
   user = {}
 
   async.waterfall [
@@ -490,6 +509,24 @@ parse_authn_response = (saml_response, sp_private_keys, idp_certificates, allow_
             return cb_wf new SAMLError('SAML Response is not valid for this audience')
       return cb_wf null, decrypted_assertion
     (validated_assertion, cb_wf) ->
+      # Validate that the assertion was issued to this SP's assertion consumer service. At least one bearer
+      # SubjectConfirmationData must name it as its Recipient (SAML 2.0 Profiles, section 4.1.4.2). This reads the
+      # signed assertion only, never the unsigned Response envelope.
+      return cb_wf null, validated_assertion if ignore_recipient is true
+
+      expected_recipients = _.compact [].concat(sp_recipient)
+      try
+        confirmation_data = get_bearer_subject_confirmation_data validated_assertion
+      catch err
+        return cb_wf err
+
+      valid_confirmation_data = _.filter confirmation_data, (data) ->
+        get_attribute_value(data, 'Recipient') in expected_recipients
+      if valid_confirmation_data.length is 0
+        recipients = _.map confirmation_data, (data) -> get_attribute_value(data, 'Recipient')
+        return cb_wf new SAMLError('SAML Response is not valid for this recipient', {Recipient: recipients})
+      return cb_wf null, validated_assertion
+    (validated_assertion, cb_wf) ->
       # Populate attributes
       try
         session_info = get_session_info validated_assertion, require_session_index
@@ -536,13 +573,14 @@ module.exports.ServiceProvider =
       {@entity_id, @private_key, @certificate, @assert_endpoint, @alt_private_keys, @alt_certs} = options
 
       options.audience ?= @entity_id
+      options.recipient ?= @assert_endpoint
       options.notbefore_skew ?= 1
 
       @alt_private_keys = [].concat(@alt_private_keys or [])
       @alt_certs = [].concat(@alt_certs or [])
 
       @shared_options = _.pick(options,
-        "force_authn", "auth_context", "nameid_format", "sign_get_request", "allow_unencrypted_assertion", "audience", "notbefore_skew")
+        "force_authn", "auth_context", "nameid_format", "sign_get_request", "allow_unencrypted_assertion", "audience", "recipient", "ignore_recipient", "notbefore_skew")
 
     # Returns:
     #   Redirect URL at which a user can login
@@ -638,6 +676,10 @@ module.exports.ServiceProvider =
               unless check_status_success(saml_response)
                 return cb_wf new SAMLError("SAML Response was not success!", {status: get_status(saml_response)})
 
+              # Only authn responses are checked against `recipient`, so only they require it.
+              unless options.ignore_recipient is true or _.compact([].concat(options.recipient)).length > 0
+                return cb_wf new Error("Configuration error: `recipient` or the service provider's `assert_endpoint` must be set")
+
               response.type = 'authn_response'
 
               parse_authn_response(
@@ -649,7 +691,9 @@ module.exports.ServiceProvider =
                 options.require_session_index,
                 options.ignore_timing,
                 options.notbefore_skew,
-                options.audience
+                options.audience,
+                options.recipient,
+                options.ignore_recipient,
                 cb_wf)
 
             when saml_response.getElementsByTagNameNS(XMLNS.SAMLP, 'LogoutResponse').length is 1

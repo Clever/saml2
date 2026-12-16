@@ -970,6 +970,151 @@ describe 'saml2', ->
             assert !err?, 'Response was wrongly rejected'
             done()
 
+    context 'when validating the SubjectConfirmationData Recipient', ->
+      ASSERT_ENDPOINT = 'https://sp.example.com/assert'
+      OTHER_ENDPOINT = 'https://other-app.example/saml/acs'
+      BEARER = 'urn:oasis:names:tc:SAML:2.0:cm:bearer'
+      HOLDER_OF_KEY = 'urn:oasis:names:tc:SAML:2.0:cm:holder-of-key'
+
+      base_response = Buffer.from(get_test_file("response_audience_no_timing.xml"), 'base64').toString()
+
+      confirmation = (recipient, method = BEARER) ->
+        recipient_attr = if recipient? then " Recipient=\"#{recipient}\"" else ''
+        "<SubjectConfirmation Method=\"#{method}\">" +
+          "<SubjectConfirmationData InResponseTo=\"_4\" NotOnOrAfter=\"2014-03-12T21:40:05.392Z\"#{recipient_attr} />" +
+          "</SubjectConfirmation>"
+
+      # Replaces the fixture's single SubjectConfirmation with the given ones.
+      response_with = (confirmations...) ->
+        base_response.replace /<SubjectConfirmation [\s\S]*<\/SubjectConfirmation>/, confirmations.join('')
+
+      # Signs the Assertion with the key of the IdP's certificate (test.crt), as a real IdP would.
+      sign_assertion = (xml) ->
+        sig = new xmlcrypto.SignedXml
+          privateKey: get_test_file('test.pem')
+          canonicalizationAlgorithm: 'http://www.w3.org/2001/10/xml-exc-c14n#'
+          signatureAlgorithm: 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256'
+        sig.addReference
+          xpath: "//*[local-name(.)='Assertion']"
+          digestAlgorithm: 'http://www.w3.org/2001/04/xmlenc#sha256'
+          transforms: ['http://www.w3.org/2000/09/xmldsig#enveloped-signature', 'http://www.w3.org/2001/10/xml-exc-c14n#']
+        sig.computeSignature xml, location: { reference: "//*[local-name(.)='Assertion']/*[local-name(.)='Issuer']", action: 'after' }
+        sig.getSignedXml()
+
+      idp = new saml2.IdentityProvider
+        certificates: [ get_test_file('test.crt') ]
+
+      sp_options = (extra = {}) ->
+        _.extend
+          entity_id: 'https://sp.example.com/metadata.xml'
+          private_key: get_test_file('test2.pem')
+          alt_private_keys: get_test_file('test.pem')
+          certificate: get_test_file('test2.crt')
+          alt_certs: get_test_file('test.crt')
+          assert_endpoint: ASSERT_ENDPOINT
+        , extra
+
+      request_options = (xml, extra = {}) ->
+        _.extend
+          ignore_signature: true
+          allow_unencrypted_assertion: true
+          request_body:
+            SAMLResponse: Buffer.from(xml).toString('base64')
+        , extra
+
+      assert_accepted = (done) -> (err, response) ->
+        assert !err?, "Response was wrongly rejected: #{err}"
+        assert.equal response.user.name_id, 'tstudent'
+        done()
+
+      assert_rejected = (done) -> (err, response) ->
+        assert (err instanceof Error), 'Did not get expected error.'
+        assert (/SAML Response is not valid for this recipient/.test(err.message)), "Unexpected error message: #{err.message}"
+        done()
+
+      it 'accepts a bearer Recipient that matches `assert_endpoint`', (done) ->
+        sp = new saml2.ServiceProvider sp_options()
+        sp.post_assert idp, request_options(response_with(confirmation(ASSERT_ENDPOINT))), assert_accepted(done)
+
+      it 'rejects a bearer Recipient for a different ACS URL', (done) ->
+        sp = new saml2.ServiceProvider sp_options()
+        sp.post_assert idp, request_options(response_with(confirmation(OTHER_ENDPOINT))), assert_rejected(done)
+
+      it 'rejects a bearer SubjectConfirmationData with no Recipient', (done) ->
+        sp = new saml2.ServiceProvider sp_options()
+        sp.post_assert idp, request_options(response_with(confirmation(null))), assert_rejected(done)
+
+      it 'rejects an assertion with no bearer SubjectConfirmation', (done) ->
+        sp = new saml2.ServiceProvider sp_options()
+        xml = response_with confirmation(ASSERT_ENDPOINT, HOLDER_OF_KEY)
+        sp.post_assert idp, request_options(xml), assert_rejected(done)
+
+      it 'ignores a matching Recipient on a non-bearer SubjectConfirmation', (done) ->
+        sp = new saml2.ServiceProvider sp_options()
+        xml = response_with confirmation(ASSERT_ENDPOINT, HOLDER_OF_KEY), confirmation(OTHER_ENDPOINT)
+        sp.post_assert idp, request_options(xml), assert_rejected(done)
+
+      it 'accepts when one of several bearer SubjectConfirmations matches', (done) ->
+        sp = new saml2.ServiceProvider sp_options()
+        xml = response_with confirmation(OTHER_ENDPOINT), confirmation(ASSERT_ENDPOINT)
+        sp.post_assert idp, request_options(xml), assert_accepted(done)
+
+      it 'uses a `recipient` string option instead of `assert_endpoint`', (done) ->
+        sp = new saml2.ServiceProvider sp_options()
+        xml = response_with confirmation(OTHER_ENDPOINT)
+        sp.post_assert idp, request_options(xml, recipient: OTHER_ENDPOINT), assert_accepted(done)
+
+      it 'accepts any Recipient in a `recipient` list option set on the service provider', (done) ->
+        sp = new saml2.ServiceProvider sp_options(recipient: [ASSERT_ENDPOINT, OTHER_ENDPOINT])
+        xml = response_with confirmation(OTHER_ENDPOINT)
+        sp.post_assert idp, request_options(xml), assert_accepted(done)
+
+      it 'skips the check when `ignore_recipient` is true', (done) ->
+        sp = new saml2.ServiceProvider sp_options()
+        xml = response_with confirmation(OTHER_ENDPOINT)
+        sp.post_assert idp, request_options(xml, ignore_recipient: true), assert_accepted(done)
+
+      it 'returns a configuration error when neither `recipient` nor `assert_endpoint` is set', (done) ->
+        sp = new saml2.ServiceProvider sp_options(assert_endpoint: undefined)
+        sp.post_assert idp, request_options(response_with(confirmation(ASSERT_ENDPOINT))), (err, response) ->
+          assert (err instanceof Error), 'Did not get expected error.'
+          assert (/Configuration error: `recipient`/.test(err.message)), "Unexpected error message: #{err.message}"
+          done()
+
+      it 'still accepts a LogoutRequest when neither `recipient` nor `assert_endpoint` is set', (done) ->
+        sp = new saml2.ServiceProvider sp_options(assert_endpoint: undefined)
+        request =
+          request_body:
+            SAMLRequest: Buffer.from(get_test_file('logout_request.xml')).toString('base64')
+        sp.post_assert idp, request, (err, response) ->
+          assert !err?, "LogoutRequest was wrongly rejected: #{err}"
+          assert.equal response.type, 'logout_request'
+          done()
+
+      context 'with a signed assertion', ->
+        signed_options = (xml) ->
+          allow_unencrypted_assertion: true
+          request_body:
+            SAMLResponse: Buffer.from(sign_assertion(xml)).toString('base64')
+
+        it 'accepts a signed assertion issued to this ACS URL', (done) ->
+          sp = new saml2.ServiceProvider sp_options()
+          sp.post_assert idp, signed_options(response_with(confirmation(ASSERT_ENDPOINT))), assert_accepted(done)
+
+        it 'rejects a validly signed assertion issued to a different ACS URL', (done) ->
+          sp = new saml2.ServiceProvider sp_options()
+          sp.post_assert idp, signed_options(response_with(confirmation(OTHER_ENDPOINT))), assert_rejected(done)
+
+        it 'rejects a signed assertion whose Recipient was changed after signing', (done) ->
+          sp = new saml2.ServiceProvider sp_options()
+          signed = sign_assertion response_with(confirmation(OTHER_ENDPOINT))
+          tampered = signed.replace "Recipient=\"#{OTHER_ENDPOINT}\"", "Recipient=\"#{ASSERT_ENDPOINT}\""
+          request = allow_unencrypted_assertion: true, request_body: { SAMLResponse: Buffer.from(tampered).toString('base64') }
+          sp.post_assert idp, request, (err, response) ->
+            assert (err instanceof Error), 'Did not get expected error.'
+            assert (/signature check failed/.test(err.message)), "Unexpected error message: #{err.message}"
+            done()
+
   describe 'redirect assert', ->
 
     it 'returns a user object with passed a valid AuthnResponse', (done) ->
