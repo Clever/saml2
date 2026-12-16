@@ -52,7 +52,7 @@ An object that can contain the below options.  All options are strings, unless s
 - `audience` - (String or RegExp) — If set, at least one of the `<Audience>` values within the `<AudienceRestriction>` condition of a SAML authentication response must match. Defaults to `entity_id`.
 - `recipient` - (String or Array of Strings) - A SAML authentication response is accepted only if at least one bearer `<SubjectConfirmationData>` in its signed assertion has a `Recipient` equal to one of these URLs. Set it when the URL your IdP sends differs from `assert_endpoint`, for example behind a proxy, or when you have more than one assert endpoint. Defaults to `assert_endpoint`.
 - `ignore_recipient` - (Boolean) - If true, skips the `Recipient` check. **Not recommended:** without it, an assertion that your IdP issued to a different service provider or endpoint is accepted. Defaults to false.
-- `notbefore_skew` - (Number) – To account for clock skew between IdP and SP, accept responses with a NotBefore condition ahead of the current time (according to our clock) by this number of seconds. Defaults to 1. Set it to 0 for optimum security but no tolerance for clock skew.
+- `notbefore_skew` - (Number) – To account for clock skew between IdP and SP, accept responses with a NotBefore timestamp (on the Conditions or on the bearer SubjectConfirmationData) ahead of the current time (according to our clock) by this number of seconds. Defaults to 1. Set it to 0 for optimum security but no tolerance for clock skew.
 - `notonorafter_skew` - (Number) – To account for clock skew between IdP and SP, accept responses up to this number of seconds after a NotOnOrAfter deadline (on the Conditions or on the bearer SubjectConfirmationData) has passed, according to our clock. Defaults to 0. Extra skew also lets an intercepted response be used for longer, so keep it small.
 - `force_authn` - (Boolean) - If true, forces re-authentication of users even if the user has a SSO session with the [IdP](#IdentityProvider).  This can also be configured on the [IdP](#IdentityProvider) or on a per-method basis.
 - `auth_context` - Specifies `AuthnContextClassRef`.  This can also be configured on a per-method basis.
@@ -123,6 +123,7 @@ Takes the following arguments:
   - `require_session_index` - (Boolean) - If false, allow the assertion to be valid without a `SessionIndex` attribute on the `AuthnStatement` node.
   - `recipient` - (String or Array of Strings) - The URL or URLs that a bearer `<SubjectConfirmationData>` `Recipient` must match. Defaults to the [SP](#ServiceProvider)'s `assert_endpoint`.
   - `ignore_recipient` - (Boolean) - If true, skips the `Recipient` check. Not recommended.
+  - `ignore_timing` - (Boolean) - If true, skips all NotBefore and NotOnOrAfter checks, on the Conditions and on the bearer SubjectConfirmationData. Defaults to false. **Not recommended:** expired responses are accepted.
 - `cb(error, response)` - Callback called with the [request response](#assert_response).
 
 <a name="assert_response" />
@@ -153,10 +154,11 @@ Takes the following arguments:
   - `allow_unencrypted_assertion` - (Boolean) - If true, allows unencrypted assertions.  This can also be configured on the [IdP](#IdentityProvider) or [SP](#ServiceProvider).
   - `require_session_index` - (Boolean) - If false, allow the assertion to be valid without a `SessionIndex` attribute on the `AuthnStatement` node.
   - `audience` - (String or RegExp) — If set, at least one of the `<Audience>` values within the `<AudienceRestriction>` condition of a SAML authentication response must match. Defaults to `entity_id`.
-  - `notbefore_skew` - (Number) – To account for clock skew between IdP and SP, accept responses with a NotBefore condition ahead of the current time (according to our clock) by this number of seconds. Defaults to 1. Set it to 0 for optimum security but no tolerance for clock skew.
+  - `notbefore_skew` - (Number) – To account for clock skew between IdP and SP, accept responses with a NotBefore timestamp (on the Conditions or on the bearer SubjectConfirmationData) ahead of the current time (according to our clock) by this number of seconds. Defaults to 1. Set it to 0 for optimum security but no tolerance for clock skew.
   - `notonorafter_skew` - (Number) – To account for clock skew between IdP and SP, accept responses up to this number of seconds after a NotOnOrAfter deadline (on the Conditions or on the bearer SubjectConfirmationData) has passed, according to our clock. Defaults to 0. Extra skew also lets an intercepted response be used for longer, so keep it small.
   - `recipient` - (String or Array of Strings) - The URL or URLs that a bearer `<SubjectConfirmationData>` `Recipient` must match. Defaults to the [SP](#ServiceProvider)'s `assert_endpoint`.
   - `ignore_recipient` - (Boolean) - If true, skips the `Recipient` check. Not recommended.
+  - `ignore_timing` - (Boolean) - If true, skips all NotBefore and NotOnOrAfter checks, on the Conditions and on the bearer SubjectConfirmationData. Defaults to false. **Not recommended:** expired responses are accepted.
 - `cb(error, response)` - Callback called with the [request response](#assert_response).
 
 
