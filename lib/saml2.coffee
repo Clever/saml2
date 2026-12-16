@@ -652,9 +652,6 @@ module.exports.ServiceProvider =
       unless _.isNumber(options.notbefore_skew)
         return setImmediate cb, new Error("Configuration error: `notbefore_skew` must be a number")
 
-      unless options.ignore_recipient is true or _.compact([].concat(options.recipient)).length > 0
-        return setImmediate cb, new Error("Configuration error: `recipient` or the service provider's `assert_endpoint` must be set")
-
       saml_response = null
       response = {}
 
@@ -680,6 +677,10 @@ module.exports.ServiceProvider =
             when saml_response.getElementsByTagNameNS(XMLNS.SAMLP, 'Response').length is 1
               unless check_status_success(saml_response)
                 return cb_wf new SAMLError("SAML Response was not success!", {status: get_status(saml_response)})
+
+              # Only authn responses are checked against `recipient`, so only they require it.
+              unless options.ignore_recipient is true or _.compact([].concat(options.recipient)).length > 0
+                return cb_wf new Error("Configuration error: `recipient` or the service provider's `assert_endpoint` must be set")
 
               response.type = 'authn_response'
 

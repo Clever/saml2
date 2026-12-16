@@ -1081,6 +1081,16 @@ describe 'saml2', ->
           assert (/Configuration error: `recipient`/.test(err.message)), "Unexpected error message: #{err.message}"
           done()
 
+      it 'still accepts a LogoutRequest when neither `recipient` nor `assert_endpoint` is set', (done) ->
+        sp = new saml2.ServiceProvider sp_options(assert_endpoint: undefined)
+        request =
+          request_body:
+            SAMLRequest: Buffer.from(get_test_file('logout_request.xml')).toString('base64')
+        sp.post_assert idp, request, (err, response) ->
+          assert !err?, "LogoutRequest was wrongly rejected: #{err}"
+          assert.equal response.type, 'logout_request'
+          done()
+
       context 'with a signed assertion (issue #293)', ->
         signed_options = (xml) ->
           allow_unencrypted_assertion: true
