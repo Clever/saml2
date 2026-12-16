@@ -1091,7 +1091,7 @@ describe 'saml2', ->
           assert.equal response.type, 'logout_request'
           done()
 
-      context 'with a signed assertion (issue #293)', ->
+      context 'with a signed assertion', ->
         signed_options = (xml) ->
           allow_unencrypted_assertion: true
           request_body:

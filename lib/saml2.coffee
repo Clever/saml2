@@ -349,16 +349,14 @@ get_bearer_subject_confirmation_data = (dom) ->
   assertion = dom.getElementsByTagNameNS(XMLNS.SAML, 'Assertion')
   throw new Error("Expected 1 Assertion; found #{assertion.length}") unless assertion.length is 1
 
-  saml_children = (node, local_name) ->
-    _.filter node.childNodes, (child) -> child.namespaceURI is XMLNS.SAML and child.localName is local_name
-
-  subject = saml_children assertion[0], 'Subject'
+  subject = assertion[0].getElementsByTagNameNS(XMLNS.SAML, 'Subject')
   throw new Error("Expected 1 Subject; found #{subject.length}") unless subject.length is 1
 
   confirmation_data = []
-  for confirmation in saml_children subject[0], 'SubjectConfirmation'
+  for confirmation in subject[0].getElementsByTagNameNS(XMLNS.SAML, 'SubjectConfirmation')
     continue unless get_attribute_value(confirmation, 'Method') is BEARER_CONFIRMATION_METHOD
-    confirmation_data = confirmation_data.concat saml_children(confirmation, 'SubjectConfirmationData')
+    confirmation_data = confirmation_data.concat _.filter confirmation.childNodes, (child) ->
+      child.namespaceURI is XMLNS.SAML and child.localName is 'SubjectConfirmationData'
   confirmation_data
 
 # Takes in an xml @dom of an object containing a SAML Assertion and returns and object containing the attributes
