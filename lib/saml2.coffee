@@ -359,6 +359,17 @@ get_bearer_subject_confirmation_data = (dom) ->
       child.namespaceURI is XMLNS.SAML and child.localName is 'SubjectConfirmationData'
   confirmation_data
 
+# Returns a SAMLError if the SubjectConfirmationData @data is outside its validity window, or null if it is inside it.
+# NotBefore and NotOnOrAfter are only checked when present. A timestamp that can't be parsed counts as outside the window.
+check_confirmation_data_timing = (data, notbefore_skew, notonorafter_skew) ->
+  not_before = get_attribute_value data, 'NotBefore'
+  if not_before? and not (Date.parse(not_before) <= Date.now() + notbefore_skew * 1000)
+    return new SAMLError('SAML Response is not yet valid', {NotBefore: not_before})
+  not_on_or_after = get_attribute_value data, 'NotOnOrAfter'
+  if not_on_or_after? and not (Date.now() < Date.parse(not_on_or_after) + notonorafter_skew * 1000)
+    return new SAMLError('SAML Response is no longer valid', {NotOnOrAfter: not_on_or_after})
+  null
+
 # Takes in an xml @dom of an object containing a SAML Assertion and returns and object containing the attributes
 # contained within the Assertion. It will throw an error if the Assertion is missing or does not appear to be valid.
 parse_assertion_attributes = (dom) ->
@@ -442,7 +453,7 @@ add_namespaces_to_child_assertions = (xml_string) ->
 # Takes a DOM of a saml_response, private keys with which to attempt decryption and the
 # certificate(s) of the identity provider that issued it and will return a user object containing
 # the attributes or an error if keys are incorrect or the response is invalid.
-parse_authn_response = (saml_response, sp_private_keys, idp_certificates, allow_unencrypted, ignore_signature, require_session_index, ignore_timing, notbefore_skew, sp_audience, sp_recipient, ignore_recipient, cb) ->
+parse_authn_response = (saml_response, sp_private_keys, idp_certificates, allow_unencrypted, ignore_signature, require_session_index, ignore_timing, notbefore_skew, notonorafter_skew, sp_audience, sp_recipient, ignore_recipient, cb) ->
   user = {}
 
   async.waterfall [
@@ -489,11 +500,12 @@ parse_authn_response = (saml_response, sp_private_keys, idp_certificates, allow_
       conditions = decrypted_assertion.getElementsByTagNameNS(XMLNS.SAML, 'Conditions')[0]
       if conditions?
         if ignore_timing != true
+          # Written as `not (inside the window)` so that a timestamp that can't be parsed (NaN) is rejected.
           for attribute in conditions.attributes
             condition = attribute.name.toLowerCase()
-            if condition == 'notbefore' and Date.parse(attribute.value) > Date.now() + (notbefore_skew * 1000)
+            if condition == 'notbefore' and not (Date.parse(attribute.value) <= Date.now() + (notbefore_skew * 1000))
               return cb_wf new SAMLError('SAML Response is not yet valid', {NotBefore: attribute.value})
-            if condition == 'notonorafter' and Date.parse(attribute.value) <= Date.now()
+            if condition == 'notonorafter' and not (Date.now() < Date.parse(attribute.value) + (notonorafter_skew * 1000))
               return cb_wf new SAMLError('SAML Response is no longer valid', {NotOnOrAfter: attribute.value})
 
         audience_restriction = conditions.getElementsByTagNameNS(XMLNS.SAML, 'AudienceRestriction')[0]
@@ -509,22 +521,29 @@ parse_authn_response = (saml_response, sp_private_keys, idp_certificates, allow_
             return cb_wf new SAMLError('SAML Response is not valid for this audience')
       return cb_wf null, decrypted_assertion
     (validated_assertion, cb_wf) ->
-      # Validate that the assertion was issued to this SP's assertion consumer service. At least one bearer
-      # SubjectConfirmationData must name it as its Recipient (SAML 2.0 Profiles, section 4.1.4.2). This reads the
-      # signed assertion only, never the unsigned Response envelope.
-      return cb_wf null, validated_assertion if ignore_recipient is true
+      # Validate the assertion's bearer SubjectConfirmationData (SAML 2.0 Profiles, sections 4.1.4.2 and 4.1.4.3). At
+      # least one must name this SP's assertion consumer service as its Recipient and be inside its validity window.
+      # This reads the signed assertion only, never the unsigned Response envelope.
+      return cb_wf null, validated_assertion if ignore_recipient is true and ignore_timing is true
 
-      expected_recipients = _.compact [].concat(sp_recipient)
       try
         confirmation_data = get_bearer_subject_confirmation_data validated_assertion
       catch err
         return cb_wf err
 
-      valid_confirmation_data = _.filter confirmation_data, (data) ->
-        get_attribute_value(data, 'Recipient') in expected_recipients
-      if valid_confirmation_data.length is 0
-        recipients = _.map confirmation_data, (data) -> get_attribute_value(data, 'Recipient')
-        return cb_wf new SAMLError('SAML Response is not valid for this recipient', {Recipient: recipients})
+      unless ignore_recipient is true
+        expected_recipients = _.compact [].concat(sp_recipient)
+        for_recipient = _.filter confirmation_data, (data) ->
+          get_attribute_value(data, 'Recipient') in expected_recipients
+        if for_recipient.length is 0
+          recipients = _.map confirmation_data, (data) -> get_attribute_value(data, 'Recipient')
+          return cb_wf new SAMLError('SAML Response is not valid for this recipient', {Recipient: recipients})
+        confirmation_data = for_recipient
+
+      unless ignore_timing is true or confirmation_data.length is 0
+        timing_errors = _.map confirmation_data, (data) ->
+          check_confirmation_data_timing data, notbefore_skew, notonorafter_skew
+        return cb_wf _.compact(timing_errors)[0] if _.every timing_errors
       return cb_wf null, validated_assertion
     (validated_assertion, cb_wf) ->
       # Populate attributes
@@ -575,12 +594,13 @@ module.exports.ServiceProvider =
       options.audience ?= @entity_id
       options.recipient ?= @assert_endpoint
       options.notbefore_skew ?= 1
+      options.notonorafter_skew ?= 0
 
       @alt_private_keys = [].concat(@alt_private_keys or [])
       @alt_certs = [].concat(@alt_certs or [])
 
       @shared_options = _.pick(options,
-        "force_authn", "auth_context", "nameid_format", "sign_get_request", "allow_unencrypted_assertion", "audience", "recipient", "ignore_recipient", "notbefore_skew")
+        "force_authn", "auth_context", "nameid_format", "sign_get_request", "allow_unencrypted_assertion", "audience", "recipient", "ignore_recipient", "notbefore_skew", "notonorafter_skew")
 
     # Returns:
     #   Redirect URL at which a user can login
@@ -650,6 +670,9 @@ module.exports.ServiceProvider =
       unless _.isNumber(options.notbefore_skew)
         return setImmediate cb, new Error("Configuration error: `notbefore_skew` must be a number")
 
+      unless _.isNumber(options.notonorafter_skew)
+        return setImmediate cb, new Error("Configuration error: `notonorafter_skew` must be a number")
+
       saml_response = null
       response = {}
 
@@ -691,6 +714,7 @@ module.exports.ServiceProvider =
                 options.require_session_index,
                 options.ignore_timing,
                 options.notbefore_skew,
+                options.notonorafter_skew,
                 options.audience,
                 options.recipient,
                 options.ignore_recipient,
