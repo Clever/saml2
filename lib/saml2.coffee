@@ -21,6 +21,12 @@ XMLNS =
 
 BEARER_CONFIRMATION_METHOD = 'urn:oasis:names:tc:SAML:2.0:cm:bearer'
 
+# Cap on the inflated size of a redirect-binding SAML message. The compressed
+# payload is attacker-controlled and raw DEFLATE expands by ~1000x, so an
+# unbounded inflate is a decompression bomb. Override per-assert with the
+# `max_inflated_size` option. 5 MiB is far above any real SAML message.
+MAX_INFLATED_SIZE = 5 * 1024 * 1024
+
 class SAMLError extends Error
   constructor: (@message, @extra) ->
     super @message
@@ -657,14 +663,24 @@ module.exports.ServiceProvider =
         (cb_wf) ->
           raw = Buffer.from(options.request_body.SAMLResponse or options.request_body.SAMLRequest, 'base64')
 
-          # Inflate response for redirect requests before parsing it.
+          # Inflate response for redirect requests before parsing it. Bound the
+          # output: raw is attacker-controlled and this runs before any check,
+          # so an unbounded inflate lets a tiny request allocate gigabytes.
+          max_inflated_size = options.max_inflated_size ? MAX_INFLATED_SIZE
           if (options.get_request)
-            return zlib.inflateRaw raw, cb_wf
+            return zlib.inflateRaw raw, { maxOutputLength: max_inflated_size }, cb_wf
           setImmediate cb_wf, null, raw
 
         (response_buffer, cb_wf) =>
           debug saml_response
-          saml_response_abnormalized = add_namespaces_to_child_assertions(response_buffer.toString())
+          # Buffer#toString throws ERR_STRING_TOO_LONG past ~512 MiB. In this
+          # async continuation that would be an uncaught exception and crash the
+          # process, so return it through the waterfall instead.
+          try
+            saml_response_text = response_buffer.toString()
+          catch err
+            return cb_wf err
+          saml_response_abnormalized = add_namespaces_to_child_assertions(saml_response_text)
           saml_response = (new xmldom.DOMParser()).parseFromString(saml_response_abnormalized)
 
           try
