@@ -479,7 +479,7 @@ parse_authn_response = (saml_response, sp_private_keys, idp_certificates, allow_
 
           encryptedAssertion = signed_dom.getElementsByTagNameNS(XMLNS.SAML, 'EncryptedAssertion')
           if encryptedAssertion.length is 1
-            return decrypt_assertion saml_response, sp_private_keys, (err, result) ->
+            return decrypt_assertion signed_dom, sp_private_keys, (err, result) ->
               return cb_wf null, (new xmldom.DOMParser()).parseFromString(result) unless err?
               return cb_wf err
         return cb_wf new Error("Signed data did not contain a SAML Assertion!")
