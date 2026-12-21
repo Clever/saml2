@@ -970,7 +970,7 @@ describe 'saml2', ->
             assert !err?, 'Response was wrongly rejected'
             done()
 
-    context 'when validating the SubjectConfirmationData Recipient', ->
+    context 'when validating the bearer SubjectConfirmationData', ->
       ASSERT_ENDPOINT = 'https://sp.example.com/assert'
       OTHER_ENDPOINT = 'https://other-app.example/saml/acs'
       BEARER = 'urn:oasis:names:tc:SAML:2.0:cm:bearer'
@@ -978,11 +978,15 @@ describe 'saml2', ->
 
       base_response = Buffer.from(get_test_file("response_audience_no_timing.xml"), 'base64').toString()
 
-      confirmation = (recipient, method = BEARER) ->
+      # @timing is the SubjectConfirmationData's NotBefore/NotOnOrAfter attributes, as an attribute string.
+      confirmation = (recipient, method = BEARER, timing = 'NotOnOrAfter="2054-03-12T21:40:05.392Z"') ->
         recipient_attr = if recipient? then " Recipient=\"#{recipient}\"" else ''
         "<SubjectConfirmation Method=\"#{method}\">" +
-          "<SubjectConfirmationData InResponseTo=\"_4\" NotOnOrAfter=\"2014-03-12T21:40:05.392Z\"#{recipient_attr} />" +
+          "<SubjectConfirmationData InResponseTo=\"_4\" #{timing}#{recipient_attr} />" +
           "</SubjectConfirmation>"
+
+      # Returns a timestamp @seconds from now.
+      from_now = (seconds) -> new Date(Date.now() + seconds * 1000).toISOString()
 
       # Replaces the fixture's single SubjectConfirmation with the given ones.
       response_with = (confirmations...) ->
@@ -1027,9 +1031,9 @@ describe 'saml2', ->
         assert.equal response.user.name_id, 'tstudent'
         done()
 
-      assert_rejected = (done) -> (err, response) ->
+      assert_rejected = (done, pattern = /SAML Response is not valid for this recipient/) -> (err, response) ->
         assert (err instanceof Error), 'Did not get expected error.'
-        assert (/SAML Response is not valid for this recipient/.test(err.message)), "Unexpected error message: #{err.message}"
+        assert (pattern.test(err.message)), "Unexpected error message: #{err.message}"
         done()
 
       it 'accepts a bearer Recipient that matches `assert_endpoint`', (done) ->
@@ -1091,6 +1095,104 @@ describe 'saml2', ->
           assert.equal response.type, 'logout_request'
           done()
 
+      context 'when checking the bearer validity window', ->
+        EXPIRED = /SAML Response is no longer valid/
+        NOT_YET_VALID = /SAML Response is not yet valid/
+
+        expired = -> "NotOnOrAfter=\"#{from_now(-60)}\""
+        current = -> "NotOnOrAfter=\"#{from_now(300)}\""
+
+        it 'accepts a bearer NotOnOrAfter in the future', (done) ->
+          sp = new saml2.ServiceProvider sp_options()
+          xml = response_with confirmation(ASSERT_ENDPOINT, BEARER, current())
+          sp.post_assert idp, request_options(xml), assert_accepted(done)
+
+        it 'rejects a bearer NotOnOrAfter in the past even when Conditions has no NotOnOrAfter', (done) ->
+          sp = new saml2.ServiceProvider sp_options()
+          xml = response_with confirmation(ASSERT_ENDPOINT, BEARER, expired())
+          sp.post_assert idp, request_options(xml), assert_rejected(done, EXPIRED)
+
+        it 'accepts a bearer SubjectConfirmationData with no NotOnOrAfter', (done) ->
+          sp = new saml2.ServiceProvider sp_options()
+          xml = response_with confirmation(ASSERT_ENDPOINT, BEARER, '')
+          sp.post_assert idp, request_options(xml), assert_accepted(done)
+
+        it 'rejects a bearer NotOnOrAfter that cannot be parsed', (done) ->
+          sp = new saml2.ServiceProvider sp_options()
+          xml = response_with confirmation(ASSERT_ENDPOINT, BEARER, 'NotOnOrAfter="not-a-date"')
+          sp.post_assert idp, request_options(xml), assert_rejected(done, EXPIRED)
+
+        it 'accepts when one of several bearer SubjectConfirmations for this ACS is still valid', (done) ->
+          sp = new saml2.ServiceProvider sp_options()
+          xml = response_with confirmation(ASSERT_ENDPOINT, BEARER, expired()), confirmation(ASSERT_ENDPOINT, BEARER, current())
+          sp.post_assert idp, request_options(xml), assert_accepted(done)
+
+        it 'requires the Recipient and the validity window to pass on the same SubjectConfirmationData', (done) ->
+          sp = new saml2.ServiceProvider sp_options()
+          xml = response_with confirmation(ASSERT_ENDPOINT, BEARER, expired()), confirmation(OTHER_ENDPOINT, BEARER, current())
+          sp.post_assert idp, request_options(xml), assert_rejected(done, EXPIRED)
+
+        it 'rejects a bearer NotBefore in the future beyond `notbefore_skew`', (done) ->
+          sp = new saml2.ServiceProvider sp_options()
+          xml = response_with confirmation(ASSERT_ENDPOINT, BEARER, "NotBefore=\"#{from_now(60)}\" #{current()}")
+          sp.post_assert idp, request_options(xml), assert_rejected(done, NOT_YET_VALID)
+
+        it 'accepts a bearer NotBefore in the future within `notbefore_skew`', (done) ->
+          sp = new saml2.ServiceProvider sp_options(notbefore_skew: 120)
+          xml = response_with confirmation(ASSERT_ENDPOINT, BEARER, "NotBefore=\"#{from_now(60)}\" #{current()}")
+          sp.post_assert idp, request_options(xml), assert_accepted(done)
+
+        it 'accepts an expired bearer NotOnOrAfter within `notonorafter_skew`', (done) ->
+          sp = new saml2.ServiceProvider sp_options(notonorafter_skew: 120)
+          xml = response_with confirmation(ASSERT_ENDPOINT, BEARER, expired())
+          sp.post_assert idp, request_options(xml), assert_accepted(done)
+
+        it 'rejects an expired bearer NotOnOrAfter beyond `notonorafter_skew`', (done) ->
+          sp = new saml2.ServiceProvider sp_options(notonorafter_skew: 30)
+          xml = response_with confirmation(ASSERT_ENDPOINT, BEARER, expired())
+          sp.post_assert idp, request_options(xml), assert_rejected(done, EXPIRED)
+
+        it 'applies `notonorafter_skew` to the Conditions NotOnOrAfter too', (done) ->
+          xml = response_with(confirmation(ASSERT_ENDPOINT, BEARER, current()))
+            .replace '<Conditions>', "<Conditions NotOnOrAfter=\"#{from_now(-60)}\">"
+          sp = new saml2.ServiceProvider sp_options()
+          sp.post_assert idp, request_options(xml), (err) ->
+            assert (err? and EXPIRED.test(err.message)), "Expected the expired Conditions to be rejected: #{err}"
+            sp = new saml2.ServiceProvider sp_options(notonorafter_skew: 120)
+            sp.post_assert idp, request_options(xml), assert_accepted(done)
+
+        it 'rejects a Conditions NotOnOrAfter that cannot be parsed', (done) ->
+          sp = new saml2.ServiceProvider sp_options()
+          xml = response_with(confirmation(ASSERT_ENDPOINT, BEARER, current()))
+            .replace '<Conditions>', '<Conditions NotOnOrAfter="not-a-date">'
+          sp.post_assert idp, request_options(xml), assert_rejected(done, EXPIRED)
+
+        it 'rejects a Conditions NotBefore that cannot be parsed', (done) ->
+          sp = new saml2.ServiceProvider sp_options()
+          xml = response_with(confirmation(ASSERT_ENDPOINT, BEARER, current()))
+            .replace '<Conditions>', '<Conditions NotBefore="not-a-date">'
+          sp.post_assert idp, request_options(xml), assert_rejected(done, NOT_YET_VALID)
+
+        it 'returns a configuration error when `notonorafter_skew` is not a number', (done) ->
+          sp = new saml2.ServiceProvider sp_options(notonorafter_skew: 'carrot_cake')
+          xml = response_with confirmation(ASSERT_ENDPOINT, BEARER, current())
+          sp.post_assert idp, request_options(xml), (err, response) ->
+            assert (err instanceof Error), 'Did not get expected error.'
+            assert (/notonorafter_skew/.test(err.message)), "Unexpected error message: #{err.message}"
+            done()
+
+        it 'skips the check when `ignore_timing` is true, but still checks the Recipient', (done) ->
+          sp = new saml2.ServiceProvider sp_options()
+          sp.post_assert idp, request_options(response_with(confirmation(ASSERT_ENDPOINT, BEARER, expired())), ignore_timing: true), (err) ->
+            assert !err?, "Response was wrongly rejected: #{err}"
+            xml = response_with confirmation(OTHER_ENDPOINT, BEARER, expired())
+            sp.post_assert idp, request_options(xml, ignore_timing: true), assert_rejected(done)
+
+        it 'still checks the validity window when `ignore_recipient` is true', (done) ->
+          sp = new saml2.ServiceProvider sp_options()
+          xml = response_with confirmation(OTHER_ENDPOINT, BEARER, expired())
+          sp.post_assert idp, request_options(xml, ignore_recipient: true), assert_rejected(done, EXPIRED)
+
       context 'with a signed assertion', ->
         signed_options = (xml) ->
           allow_unencrypted_assertion: true
@@ -1114,6 +1216,12 @@ describe 'saml2', ->
             assert (err instanceof Error), 'Did not get expected error.'
             assert (/signature check failed/.test(err.message)), "Unexpected error message: #{err.message}"
             done()
+
+        it 'rejects a signed assertion replayed after its bearer NotOnOrAfter while Conditions is still valid', (done) ->
+          sp = new saml2.ServiceProvider sp_options()
+          xml = response_with(confirmation(ASSERT_ENDPOINT, BEARER, "NotOnOrAfter=\"#{from_now(-300)}\""))
+            .replace '<Conditions>', "<Conditions NotBefore=\"#{from_now(-600)}\" NotOnOrAfter=\"#{from_now(600)}\">"
+          sp.post_assert idp, signed_options(xml), assert_rejected(done, /SAML Response is no longer valid/)
 
   describe 'redirect assert', ->
 
