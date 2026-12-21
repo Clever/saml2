@@ -359,13 +359,15 @@ get_bearer_subject_confirmation_data = (dom) ->
       child.namespaceURI is XMLNS.SAML and child.localName is 'SubjectConfirmationData'
   confirmation_data
 
-# Returns a SAMLError if the SubjectConfirmationData @data is outside its validity window, or null if it is inside it.
+# Returns a SAMLError if @element (a Conditions or SubjectConfirmationData) is outside its NotBefore/NotOnOrAfter
+# validity window, or null if it is inside it. Callers decide how results combine: the assertion's Conditions must
+# hold, while only one of several bearer SubjectConfirmationData needs to.
 # NotBefore and NotOnOrAfter are only checked when present. A timestamp that can't be parsed counts as outside the window.
-check_confirmation_data_timing = (data, notbefore_skew, notonorafter_skew) ->
-  not_before = get_attribute_value data, 'NotBefore'
+check_timing_window = (element, notbefore_skew, notonorafter_skew) ->
+  not_before = get_attribute_value element, 'NotBefore'
   if not_before? and not (Date.parse(not_before) <= Date.now() + notbefore_skew * 1000)
     return new SAMLError('SAML Response is not yet valid', {NotBefore: not_before})
-  not_on_or_after = get_attribute_value data, 'NotOnOrAfter'
+  not_on_or_after = get_attribute_value element, 'NotOnOrAfter'
   if not_on_or_after? and not (Date.now() < Date.parse(not_on_or_after) + notonorafter_skew * 1000)
     return new SAMLError('SAML Response is no longer valid', {NotOnOrAfter: not_on_or_after})
   null
@@ -500,13 +502,10 @@ parse_authn_response = (saml_response, sp_private_keys, idp_certificates, allow_
       conditions = decrypted_assertion.getElementsByTagNameNS(XMLNS.SAML, 'Conditions')[0]
       if conditions?
         if ignore_timing != true
-          # Written as `not (inside the window)` so that a timestamp that can't be parsed (NaN) is rejected.
-          for attribute in conditions.attributes
-            condition = attribute.name.toLowerCase()
-            if condition == 'notbefore' and not (Date.parse(attribute.value) <= Date.now() + (notbefore_skew * 1000))
-              return cb_wf new SAMLError('SAML Response is not yet valid', {NotBefore: attribute.value})
-            if condition == 'notonorafter' and not (Date.now() < Date.parse(attribute.value) + (notonorafter_skew * 1000))
-              return cb_wf new SAMLError('SAML Response is no longer valid', {NotOnOrAfter: attribute.value})
+          # The assertion's own validity window. It must hold, independently of the bearer delivery window checked in
+          # the next step.
+          timing_error = check_timing_window conditions, notbefore_skew, notonorafter_skew
+          return cb_wf timing_error if timing_error?
 
         audience_restriction = conditions.getElementsByTagNameNS(XMLNS.SAML, 'AudienceRestriction')[0]
         audiences = audience_restriction?.getElementsByTagNameNS(XMLNS.SAML, 'Audience')
@@ -541,8 +540,9 @@ parse_authn_response = (saml_response, sp_private_keys, idp_certificates, allow_
         confirmation_data = for_recipient
 
       unless ignore_timing is true or confirmation_data.length is 0
+        # Each bearer confirmation's delivery window. At least one must hold.
         timing_errors = _.map confirmation_data, (data) ->
-          check_confirmation_data_timing data, notbefore_skew, notonorafter_skew
+          check_timing_window data, notbefore_skew, notonorafter_skew
         return cb_wf _.compact(timing_errors)[0] if _.every timing_errors
       return cb_wf null, validated_assertion
     (validated_assertion, cb_wf) ->
