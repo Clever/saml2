@@ -1,8 +1,6 @@
-# Maintenance Notice
+# Deprecated
 
-This library is currently in maintenance mode. Until further notice, the primary directive is to handle bug reports and security issues with this library.
-
-Any library alternatives and suggestions can be filed under an issue.
+This library is deprecated. Please switch to another SAML library to handle your SAML needs.
 
 # SAML2-js
 
