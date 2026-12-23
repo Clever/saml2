@@ -620,7 +620,11 @@ module.exports.ServiceProvider =
           return cb ex
         delete uri.search # If you provide search and query search overrides query :/
         if options.sign_get_request
-          _.extend(uri.query, sign_request(deflated.toString('base64'), @private_key, options.relay_state))
+          try
+            signed_query = sign_request(deflated.toString('base64'), @private_key, options.relay_state)
+          catch ex
+            return cb ex
+          _.extend(uri.query, signed_query)
         else
           uri.query.SAMLRequest = deflated.toString 'base64'
           uri.query.RelayState = options.relay_state if options.relay_state?
@@ -763,7 +767,10 @@ module.exports.ServiceProvider =
           return cb ex
         query = null
         if options.sign_get_request
-          query = sign_request deflated.toString('base64'), @private_key, options.relay_state
+          try
+            query = sign_request deflated.toString('base64'), @private_key, options.relay_state
+          catch ex
+            return cb ex
         else
           query = SAMLRequest: deflated.toString 'base64'
           query.RelayState = options.relay_state if options.relay_state?
@@ -790,7 +797,10 @@ module.exports.ServiceProvider =
         catch ex
           return cb ex
         if options.sign_get_request
-          uri.query = sign_request deflated.toString('base64'), @private_key, options.relay_state, true
+          try
+            uri.query = sign_request deflated.toString('base64'), @private_key, options.relay_state, true
+          catch ex
+            return cb ex
         else
           uri.query = SAMLResponse: deflated.toString 'base64'
           uri.query.RelayState = options.relay_state if options.relay_state?
