@@ -748,6 +748,35 @@ describe 'saml2', ->
         assert (/SAML Response is not yet valid/.test(err.message)), "Unexpected error message:" + err.message
         done()
 
+    it 'decrypts the signed assertion, not one wrapped around the signed Response', (done) ->
+      # The fixture wraps the IdP-signed Response above inside an attacker-made Assertion (in <Advice>, with the
+      # IdP's Signature moved into it), encrypts that to the SP certificate and posts it in an unsigned Response.
+      # The attacker's assertion is otherwise valid (future NotOnOrAfter, correct Recipient) and names
+      # attacker-chosen@example.com. Only the signed assertion may be decrypted; it has a future NotBefore.
+      sp_options =
+        entity_id: 'https://sp.example.com/metadata.xml'
+        private_key: get_test_file('test2.pem')
+        alt_private_keys: get_test_file('test.pem')
+        certificate: get_test_file('test2.crt')
+        alt_certs: get_test_file('test.crt')
+        assert_endpoint: 'https://sp.example.com/assert'
+      idp_options =
+        sso_login_url: 'https://idp.example.com/login'
+        sso_logout_url:  'https://idp.example.com/logout'
+        certificates: [ get_test_file('test.crt'), get_test_file('test2.crt') ]
+      request_options =
+        require_session_index: false
+        request_body:
+          SAMLResponse: get_test_file("response_signature_wrapped_encrypted_base64.xml")
+
+      sp = new saml2.ServiceProvider sp_options
+      idp = new saml2.IdentityProvider idp_options
+
+      sp.post_assert idp, request_options, (err, response) ->
+        return done(new Error("Accepted the wrapped assertion as #{response.user.name_id}")) unless err?
+        assert (/SAML Response is not yet valid/.test(err.message)), "Unexpected error message:" + err.message
+        done()
+
     it 'throws if options.notbefore_skew is not a number', (done) ->
       sp_options = { notbefore_skew: 'carrot_cake' }
       request_options = { request_body: { SAMLResponse: '…' } }
