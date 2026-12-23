@@ -1164,6 +1164,35 @@ describe 'saml2', ->
         assert.deepEqual response, expected_response
         done()
 
+    describe 'max_inflated_size', ->
+      sp_options = (extra) -> _.extend {
+        entity_id: 'https://sp.example.com/metadata.xml'
+        private_key: get_test_file('test.pem')
+        certificate: get_test_file('test.crt')
+        assert_endpoint: 'https://sp.example.com/assert'
+      }, extra
+      idp = new saml2.IdentityProvider
+        sso_login_url: 'https://idp.example.com/login'
+        sso_logout_url:  'https://idp.example.com/logout'
+        certificates: [ get_test_file('test.crt'), get_test_file('test2.crt') ]
+
+      bomb = (size) -> zlib.deflateRawSync(Buffer.alloc(size)).toString('base64')
+
+      assert_too_large = (done) -> (err, response) ->
+        assert (err instanceof Error), 'Did not get expected error.'
+        assert.equal err.code, 'ERR_BUFFER_TOO_LARGE', "Unexpected error: #{err.message}"
+        done()
+
+      it 'rejects a message that inflates past the cap', (done) ->
+        sp = new saml2.ServiceProvider sp_options()
+        request = request_body: { SAMLResponse: bomb(20 * 1024 * 1024) }
+        sp.redirect_assert idp, request, assert_too_large(done)
+
+      it 'rejects a message that inflates past the cap set on the SP', (done) ->
+        sp = new saml2.ServiceProvider sp_options(max_inflated_size: 1)
+        request = request_body: { SAMLResponse: bomb(2) }
+        sp.redirect_assert idp, request, assert_too_large(done)
+
   describe 'ServiceProvider', ->
 
     it 'can be constructed', (done) ->

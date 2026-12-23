@@ -53,6 +53,7 @@ An object that can contain the below options.  All options are strings, unless s
 - `recipient` - (String or Array of Strings) - A SAML authentication response is accepted only if at least one bearer `<SubjectConfirmationData>` in its signed assertion has a `Recipient` equal to one of these URLs. Set it when the URL your IdP sends differs from `assert_endpoint`, for example behind a proxy, or when you have more than one assert endpoint. Defaults to `assert_endpoint`.
 - `ignore_recipient` - (Boolean) - If true, skips the `Recipient` check. **Not recommended:** without it, an assertion that your IdP issued to a different service provider or endpoint is accepted. Defaults to false.
 - `notbefore_skew` - (Number) – To account for clock skew between IdP and SP, accept responses with a NotBefore condition ahead of the current time (according to our clock) by this number of seconds. Defaults to 1. Set it to 0 for optimum security but no tolerance for clock skew.
+- `max_inflated_size` - (Number) - Largest size, in bytes, that a redirect-binding SAML message may inflate to. A message that inflates past it is rejected with an error before it is parsed, which stops a small compressed request from exhausting memory. Must be a positive integer. Defaults to 10485760 (10 MiB). This can also be configured on a per-method basis.
 - `force_authn` - (Boolean) - If true, forces re-authentication of users even if the user has a SSO session with the [IdP](#IdentityProvider).  This can also be configured on the [IdP](#IdentityProvider) or on a per-method basis.
 - `auth_context` - Specifies `AuthnContextClassRef`.  This can also be configured on a per-method basis.
 - `nameid_format` - Format for Name ID.  This can also be configured on a per-method basis.
@@ -122,6 +123,7 @@ Takes the following arguments:
   - `require_session_index` - (Boolean) - If false, allow the assertion to be valid without a `SessionIndex` attribute on the `AuthnStatement` node.
   - `recipient` - (String or Array of Strings) - The URL or URLs that a bearer `<SubjectConfirmationData>` `Recipient` must match. Defaults to the [SP](#ServiceProvider)'s `assert_endpoint`.
   - `ignore_recipient` - (Boolean) - If true, skips the `Recipient` check. Not recommended.
+  - `max_inflated_size` - (Number) - Largest size, in bytes, that the SAML message may inflate to. Defaults to the [SP](#ServiceProvider)'s `max_inflated_size`.
 - `cb(error, response)` - Callback called with the [request response](#assert_response).
 
 <a name="assert_response" />
