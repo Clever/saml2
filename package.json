@@ -1,12 +1,12 @@
 {
   "name": "saml2-js",
-  "version": "4.0.4",
+  "version": "5.0.0",
   "description": "SAML 2.0 node helpers",
   "author": "Clever",
   "license": "Apache-2.0",
   "main": "index.js",
   "engines": {
-    "node": ">=10.x"
+    "node": ">=14.x"
   },
   "scripts": {
     "build": "coffee --bare -c -o lib-js lib",
@@ -27,8 +27,8 @@
   },
   "devDependencies": {
     "coffeescript": "^1.12.7",
-    "mocha": "^8.4.0",
-    "nyc": "^15.0.0"
+    "mocha": "^10.0.0",
+    "nyc": "^18.0.0"
   },
   "dependencies": {
     "@xmldom/xmldom": "^0.8.6",
@@ -37,7 +37,7 @@
     "underscore": "^1.8.0",
     "xml-crypto": "^6.1.2",
     "xml-encryption": "^3.0.2",
-    "xmlbuilder2": "^2.4.0",
+    "xmlbuilder2": "^5.1.4",
     "xpath": "^0.0.34"
   }
 }

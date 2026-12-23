@@ -5,7 +5,7 @@ debug         = require('debug') 'saml2'
 url           = require 'url'
 util          = require 'util'
 xmlbuilder    = require 'xmlbuilder2'
-xpath     = require 'xpath'
+xpath         = require 'xpath'
 xmldom        = require '@xmldom/xmldom'
 xmlenc        = require 'xml-encryption'
 zlib          = require 'zlib'
@@ -115,7 +115,7 @@ create_logout_request = (issuer, name_id, session_index, destination) ->
 # Creates a LogoutResponse and returns it as a string of xml.
 create_logout_response = (issuer, in_response_to, destination, status='urn:oasis:names:tc:SAML:2.0:status:Success') ->
   xmlbuilder.create(
-    {'samlp:LogoutResponse':
+    'samlp:LogoutResponse':
         '@Destination': destination
         '@ID': '_' + crypto.randomBytes(21).toString('hex')
         '@InResponseTo': in_response_to
@@ -126,8 +126,7 @@ create_logout_response = (issuer, in_response_to, destination, status='urn:oasis
         'saml:Issuer': issuer
         'samlp:Status':
           'samlp:StatusCode': '@Value': status
-    }, { headless: true }
-    ).end()
+  ).end({ headless: true })
 
 # Takes a base64 encoded @key and returns it formatted with newlines and a PEM header according to @type. If it already
 # has a PEM header, it will just return the original key.
@@ -595,14 +594,12 @@ module.exports.ServiceProvider =
       options.recipient ?= @assert_endpoint
       options.notbefore_skew ?= 1
       options.notonorafter_skew ?= 0
-      # Typical SAML messages should not inflate to 10 MiB.
-      options.max_inflated_size ?= 10 * 1024 * 1024
 
       @alt_private_keys = [].concat(@alt_private_keys or [])
       @alt_certs = [].concat(@alt_certs or [])
 
       @shared_options = _.pick(options,
-        "force_authn", "auth_context", "nameid_format", "sign_get_request", "allow_unencrypted_assertion", "audience", "recipient", "ignore_recipient", "notbefore_skew", "notonorafter_skew", "max_inflated_size")
+        "force_authn", "auth_context", "nameid_format", "sign_get_request", "allow_unencrypted_assertion", "audience", "recipient", "ignore_recipient", "notbefore_skew", "notonorafter_skew")
 
     # Returns:
     #   Redirect URL at which a user can login
@@ -623,7 +620,11 @@ module.exports.ServiceProvider =
           return cb ex
         delete uri.search # If you provide search and query search overrides query :/
         if options.sign_get_request
-          _.extend(uri.query, sign_request(deflated.toString('base64'), @private_key, options.relay_state))
+          try
+            signed_query = sign_request(deflated.toString('base64'), @private_key, options.relay_state)
+          catch ex
+            return cb ex
+          _.extend(uri.query, signed_query)
         else
           uri.query.SAMLRequest = deflated.toString 'base64'
           uri.query.RelayState = options.relay_state if options.relay_state?
@@ -669,14 +670,15 @@ module.exports.ServiceProvider =
       unless options.request_body?.SAMLResponse? or options.request_body?.SAMLRequest?
         return setImmediate cb, new Error("Request body does not contain SAMLResponse or SAMLRequest.")
 
+      encoded_message = options.request_body.SAMLResponse or options.request_body.SAMLRequest
+      if options.get_request and encoded_message?.length > 16 * 1024 # max 16 KiB from default node header limit
+        return setImmediate cb, new Error("Redirect binding message is too long")
+
       unless _.isNumber(options.notbefore_skew)
         return setImmediate cb, new Error("Configuration error: `notbefore_skew` must be a number")
 
       unless _.isNumber(options.notonorafter_skew)
         return setImmediate cb, new Error("Configuration error: `notonorafter_skew` must be a number")
-
-      unless Number.isInteger(options.max_inflated_size) and options.max_inflated_size > 0
-        return setImmediate cb, new Error("Configuration error: `max_inflated_size` must be a positive integer")
 
       saml_response = null
       response = {}
@@ -685,8 +687,9 @@ module.exports.ServiceProvider =
         (cb_wf) ->
           raw = Buffer.from(options.request_body.SAMLResponse or options.request_body.SAMLRequest, 'base64')
 
+          # Inflate response for redirect requests before parsing it.
           if (options.get_request)
-            return zlib.inflateRaw raw, { maxOutputLength: options.max_inflated_size }, cb_wf
+            return zlib.inflateRaw raw, cb_wf
           setImmediate cb_wf, null, raw
 
         (response_buffer, cb_wf) =>
@@ -764,7 +767,10 @@ module.exports.ServiceProvider =
           return cb ex
         query = null
         if options.sign_get_request
-          query = sign_request deflated.toString('base64'), @private_key, options.relay_state
+          try
+            query = sign_request deflated.toString('base64'), @private_key, options.relay_state
+          catch ex
+            return cb ex
         else
           query = SAMLRequest: deflated.toString 'base64'
           query.RelayState = options.relay_state if options.relay_state?
@@ -791,7 +797,10 @@ module.exports.ServiceProvider =
         catch ex
           return cb ex
         if options.sign_get_request
-          uri.query = sign_request deflated.toString('base64'), @private_key, options.relay_state, true
+          try
+            uri.query = sign_request deflated.toString('base64'), @private_key, options.relay_state, true
+          catch ex
+            return cb ex
         else
           uri.query = SAMLResponse: deflated.toString 'base64'
           uri.query.RelayState = options.relay_state if options.relay_state?

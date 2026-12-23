@@ -15,10 +15,10 @@ executors:
     <<: *defaults
     docker:
       - image: cimg/base:stable
-  node-v12:
+  node-lts:
     <<: *defaults
     docker:
-      - image: cimg/node:12.22
+      - image: cimg/node:lts
 
 commands:
   clone-ci-scripts:
@@ -30,7 +30,7 @@ commands:
 
 jobs:
   build:
-    executor: node-v12
+    executor: node-lts
     steps:
       - checkout
       - run: npm install
@@ -53,20 +53,14 @@ jobs:
       - run: npm run test
 
   publish:
-    executor: node-v12
+    executor: node-lts
     steps:
       - attach_workspace:
           at: ~/Clever
       - clone-ci-scripts
       - run: if [ "${CIRCLE_BRANCH}" == "master" ]; then ../ci-scripts/circleci/npm-publish $NPM_TOKEN .; fi;
-
-  publish_utility:
-    executor: node-v12
-    steps:
-      - attach_workspace:
-          at: ~/Clever
-      - clone-ci-scripts
       - run: ../ci-scripts/circleci/catalog-sync $CATAPULT_URL $CATAPULT_USER $CATAPULT_PASS saml2 utility
+
 workflows:
   version: 2
   build_test_publish:
@@ -75,12 +69,8 @@ workflows:
       - test:
           matrix:
             parameters:
-              node-version: ["14", "16", "18", "20", "22", "24"]
+              node-version: ["16", "18", "20", "22", "24", "26"]
       - publish:
-          requires:
-            - build
-            - test
-      - publish_utility:
           requires:
             - build
             - test

@@ -1301,34 +1301,31 @@ describe 'saml2', ->
         assert.deepEqual response, expected_response
         done()
 
-    describe 'max_inflated_size', ->
-      sp_options = (extra) -> _.extend {
+    describe 'message length limit', ->
+      limit = 16 * 1024
+      sp = new saml2.ServiceProvider
         entity_id: 'https://sp.example.com/metadata.xml'
         private_key: get_test_file('test.pem')
         certificate: get_test_file('test.crt')
         assert_endpoint: 'https://sp.example.com/assert'
-      }, extra
       idp = new saml2.IdentityProvider
         sso_login_url: 'https://idp.example.com/login'
         sso_logout_url:  'https://idp.example.com/logout'
         certificates: [ get_test_file('test.crt'), get_test_file('test2.crt') ]
 
-      bomb = (size) -> zlib.deflateRawSync(Buffer.alloc(size)).toString('base64')
+      it 'rejects a SAMLRequest over the limit', (done) ->
+        request = request_body: { SAMLRequest: 'A'.repeat(limit + 1) }
+        sp.redirect_assert idp, request, (err, response) ->
+          assert (err instanceof Error), 'Did not get expected error.'
+          assert /too long/.test(err.message), "Unexpected error: #{err.message}"
+          done()
 
-      assert_too_large = (done) -> (err, response) ->
-        assert (err instanceof Error), 'Did not get expected error.'
-        assert.equal err.code, 'ERR_BUFFER_TOO_LARGE', "Unexpected error: #{err.message}"
-        done()
-
-      it 'rejects a message that inflates past the cap', (done) ->
-        sp = new saml2.ServiceProvider sp_options()
-        request = request_body: { SAMLResponse: bomb(20 * 1024 * 1024) }
-        sp.redirect_assert idp, request, assert_too_large(done)
-
-      it 'rejects a message that inflates past the cap set on the SP', (done) ->
-        sp = new saml2.ServiceProvider sp_options(max_inflated_size: 1)
-        request = request_body: { SAMLResponse: bomb(2) }
-        sp.redirect_assert idp, request, assert_too_large(done)
+      it 'does not apply to post_assert', (done) ->
+        body = Buffer.from("<a>#{'x'.repeat(limit)}</a>").toString('base64')
+        sp.post_assert idp, { request_body: { SAMLResponse: body } }, (err, response) ->
+          assert (err instanceof Error), 'Did not get expected error.'
+          assert not /too long/.test(err.message), "Unexpected error: #{err.message}"
+          done()
 
   describe 'ServiceProvider', ->
 
@@ -1588,6 +1585,36 @@ describe 'saml2', ->
         assert parsed_url?.query?.SAMLResponse?, 'Could not find SAMLResponse in url query parameters'
         assert parsed_url?.query?.Signature?, 'LogoutResponse is not signed'
         done()
+
+    describe 'when signing a redirect url fails', ->
+      sp = new saml2.ServiceProvider
+        entity_id: 'https://sp.example.com/metadata.xml'
+        private_key: 'not a private key'
+        certificate: get_test_file('test.crt')
+        assert_endpoint: 'https://sp.example.com/assert'
+        sign_get_request: true
+      idp = new saml2.IdentityProvider
+        sso_login_url: 'https://idp.example.com/login'
+        sso_logout_url: 'https://idp.example.com/logout'
+        certificates: [ get_test_file('test.crt') ]
+
+      it 'returns the error from create_login_request_url', (done) ->
+        sp.create_login_request_url idp, {}, (err, login_url) ->
+          assert (err instanceof Error), 'Did not get expected error.'
+          assert not login_url?
+          done()
+
+      it 'returns the error from create_logout_request_url', (done) ->
+        sp.create_logout_request_url idp, { name_id: 'name_id', session_index: 'session_index' }, (err, logout_url) ->
+          assert (err instanceof Error), 'Did not get expected error.'
+          assert not logout_url?
+          done()
+
+      it 'returns the error from create_logout_response_url', (done) ->
+        sp.create_logout_response_url idp, { in_response_to: '_1' }, (err, logout_url) ->
+          assert (err instanceof Error), 'Did not get expected error.'
+          assert not logout_url?
+          done()
 
     it 'can create a signed AuthnRequest xml document', () ->
       sp_options =
