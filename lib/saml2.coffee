@@ -115,7 +115,7 @@ create_logout_request = (issuer, name_id, session_index, destination) ->
 # Creates a LogoutResponse and returns it as a string of xml.
 create_logout_response = (issuer, in_response_to, destination, status='urn:oasis:names:tc:SAML:2.0:status:Success') ->
   xmlbuilder.create(
-    {'samlp:LogoutResponse':
+    'samlp:LogoutResponse':
         '@Destination': destination
         '@ID': '_' + crypto.randomBytes(21).toString('hex')
         '@InResponseTo': in_response_to
@@ -126,8 +126,7 @@ create_logout_response = (issuer, in_response_to, destination, status='urn:oasis
         'saml:Issuer': issuer
         'samlp:Status':
           'samlp:StatusCode': '@Value': status
-    }, { headless: true }
-    ).end()
+  ).end({ headless: true })
 
 # Takes a base64 encoded @key and returns it formatted with newlines and a PEM header according to @type. If it already
 # has a PEM header, it will just return the original key.
